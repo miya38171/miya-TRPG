@@ -49,6 +49,23 @@ label{font-size:13px;color:#d9b56d}
 .player-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
 .player-stat{background:#192537;padding:9px 5px;border-radius:7px;text-align:center;font-size:13px}
 .player-extra{margin-top:12px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.timeline{height:340px;overflow-y:auto;background:#0d1623;border:1px solid #394b65;border-radius:12px;padding:12px;margin:12px 0}
+.timeline-empty{color:#91a2bb;text-align:center;padding:24px 0}
+.message{background:#192537;border:1px solid #394b65;border-radius:12px;padding:10px 12px;margin:8px 0;overflow-wrap:anywhere}
+.message.mine{border-color:#c49b56}
+.message.dice{background:#241f16;border-color:#c49b56;text-align:center}
+.message-head{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:#91a2bb;margin-bottom:5px}
+.message-name{color:#d9b56d;font-weight:bold}
+.message-body{white-space:pre-wrap;line-height:1.6}
+.dice-result{font-size:26px;font-weight:bold;color:#d9b56d;margin:4px 0}
+.dice-detail{color:#aebbd0;font-size:13px}
+.chat-row{display:flex;gap:8px;align-items:stretch}
+.chat-row input{flex:1;margin:0;min-width:0}
+.chat-row button{margin:0;white-space:nowrap}
+.dice-buttons{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}
+.dice-custom{display:flex;gap:8px;align-items:stretch;margin-top:8px}
+.dice-custom input{flex:1;margin:0;min-width:0}
+.dice-custom button{margin:0;white-space:nowrap}
 @media(max-width:450px){
  body{padding:12px}
  .panel{padding:15px}
@@ -226,6 +243,31 @@ label{font-size:13px;color:#d9b56d}
 </select>
 </div>
 
+<div class="detail-block">
+<h3>チャット＆ダイスログ</h3>
+<p class="sub">みんなの発言とダイス結果が、ここに順番に並ぶよ。</p>
+<div class="timeline" id="roomTimeline" aria-live="polite">
+<div class="timeline-empty">まだ何もないよ。最初のひとことを送ってみよう。</div>
+</div>
+
+<div class="dice-buttons">
+<button type="button" onclick="rollRoomDice('1d100')">🎲 1d100</button>
+<button type="button" onclick="rollRoomDice('1d10')">🎲 1d10</button>
+<button type="button" onclick="rollRoomDice('1d6')">🎲 1d6</button>
+</div>
+<div class="dice-custom">
+<input id="diceInput" placeholder="例：2d6" maxlength="12" autocomplete="off">
+<button type="button" onclick="rollCustomDice()">ダイスを振る</button>
+</div>
+
+<label for="chatInput">メッセージ</label>
+<div class="chat-row">
+<input id="chatInput" placeholder="メッセージを入力" maxlength="500" autocomplete="off">
+<button type="button" class="primary" id="chatSendButton" onclick="sendChat()">送信</button>
+</div>
+<p class="sub">Enterキーでも送信できるよ。</p>
+</div>
+
 <p id="roomRole"></p>
 <button class="primary" id="closeRoomButton" onclick="closeRoom()">部屋を解散する</button>
 <button onclick="leaveRoom()">部屋から退出する</button>
@@ -251,6 +293,10 @@ import {
  updateDoc,
  deleteDoc,
  onSnapshot,
+ addDoc,
+ query,
+ orderBy,
+ limit,
  serverTimestamp
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 
@@ -273,6 +319,8 @@ let activeRoom = null;
 let isGM = false;
 let roomUnsubscribe = null;
 let playersUnsubscribe = null;
+let messagesUnsubscribe = null;
+let myCharacterName = "";
 let currentSystem = "クトゥルフ神話TRPG";
 let editingIndex = -1;
 let viewingIndex = -1;
@@ -866,6 +914,7 @@ async function createRoom(){
    return;
   }
 
+  myCharacterName=String(c.name||"GM");
   const code=makeCode();
   const roomRef=doc(db,"rooms",code);
 
@@ -941,6 +990,7 @@ async function joinRoom(){
    return;
   }
 
+  myCharacterName=String(c.name||"プレイヤー");
   const playerData=await makePlayerData(c,false);
 
   await setDoc(
@@ -979,6 +1029,9 @@ function enterRoom(code,gm){
 
  if(roomUnsubscribe)roomUnsubscribe();
  if(playersUnsubscribe)playersUnsubscribe();
+ if(messagesUnsubscribe)messagesUnsubscribe();
+ $("chatInput").value="";
+ $("diceInput").value="";
 
  roomUnsubscribe=onSnapshot(
   doc(db,"rooms",code),
@@ -1108,8 +1161,157 @@ function enterRoom(code,gm){
   }
  );
 
+ messagesUnsubscribe=onSnapshot(
+  query(
+   collection(db,"rooms",code,"messages"),
+   orderBy("clientCreatedAt","desc"),
+   limit(100)
+  ),
+  snap=>{
+   renderTimeline(snap.docs.map(d=>d.data()).reverse());
+  },
+  error=>{
+   console.error("チャット読み込みエラー：",error);
+   const box=$("roomTimeline");
+   box.innerHTML="";
+   const div=document.createElement("div");
+   div.className="timeline-empty";
+   div.textContent="チャットを読み込めませんでした。";
+   box.appendChild(div);
+  }
+ );
+
  show("room");
 }
+
+function formatMessageTime(data){
+ const ms=Number(data.clientCreatedAt)||0;
+ if(!ms)return "";
+ const d=new Date(ms);
+ return d.toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"});
+}
+
+function renderTimeline(messages){
+ const box=$("roomTimeline");
+ const nearBottom=box.scrollHeight-box.scrollTop-box.clientHeight<80;
+ box.innerHTML="";
+
+ if(!messages.length){
+  const empty=document.createElement("div");
+  empty.className="timeline-empty";
+  empty.textContent="まだ何もないよ。最初のひとことを送ってみよう。";
+  box.appendChild(empty);
+  return;
+ }
+
+ messages.forEach(data=>{
+  const item=document.createElement("div");
+  item.className="message"+(data.uid===uid?" mine":"")+(data.type==="dice"?" dice":"");
+
+  const head=document.createElement("div");
+  head.className="message-head";
+  const name=document.createElement("span");
+  name.className="message-name";
+  name.textContent=String(data.name||"名前なし");
+  const time=document.createElement("span");
+  time.textContent=formatMessageTime(data);
+  head.append(name,time);
+  item.appendChild(head);
+
+  if(data.type==="dice"){
+   const label=document.createElement("div");
+   label.textContent="🎲 "+String(data.notation||"ダイス");
+   const result=document.createElement("div");
+   result.className="dice-result";
+   result.textContent=String(data.total??"");
+   const detail=document.createElement("div");
+   detail.className="dice-detail";
+   const rolls=Array.isArray(data.rolls)?data.rolls.join(" + "):"";
+   detail.textContent=rolls?("内訳："+rolls):"";
+   item.append(label,result,detail);
+  }else{
+   const body=document.createElement("div");
+   body.className="message-body";
+   body.textContent=String(data.text||"");
+   item.appendChild(body);
+  }
+
+  box.appendChild(item);
+ });
+
+ if(nearBottom)box.scrollTop=box.scrollHeight;
+}
+
+async function addRoomMessage(data){
+ if(!activeRoom||!uid)throw new Error("部屋に入っていません。");
+ await addDoc(collection(db,"rooms",activeRoom,"messages"),{
+  ...data,
+  uid:uid,
+  name:myCharacterName||(isGM?"GM":"プレイヤー"),
+  clientCreatedAt:Date.now(),
+  createdAt:serverTimestamp()
+ });
+}
+
+async function sendChat(){
+ const input=$("chatInput");
+ const text=input.value.trim();
+ if(!text)return;
+ const button=$("chatSendButton");
+ button.disabled=true;
+ try{
+  await addRoomMessage({type:"chat",text:text.slice(0,500)});
+  input.value="";
+  input.focus();
+ }catch(e){
+  console.error(e);
+  alert("メッセージを送れませんでした："+e.message);
+ }finally{
+  button.disabled=false;
+ }
+}
+window.sendChat=sendChat;
+
+async function rollRoomDice(notation){
+ const match=String(notation).trim().toLowerCase().match(/^(\d{1,2})d(\d{1,4})$/);
+ if(!match){
+  alert("ダイスは 2d6 のように入力してね。");
+  return;
+ }
+ const count=Number(match[1]);
+ const sides=Number(match[2]);
+ if(count<1||count>20||sides<2||sides>1000){
+  alert("ダイスは20個まで、面は2〜1000までだよ。");
+  return;
+ }
+ const rolls=Array.from({length:count},()=>Math.floor(Math.random()*sides)+1);
+ const total=rolls.reduce((a,b)=>a+b,0);
+ try{
+  await addRoomMessage({type:"dice",notation:count+"d"+sides,rolls:rolls,total:total});
+ }catch(e){
+  console.error(e);
+  alert("ダイス結果を送れませんでした："+e.message);
+ }
+}
+window.rollRoomDice=rollRoomDice;
+
+function rollCustomDice(){
+ rollRoomDice($("diceInput").value);
+}
+window.rollCustomDice=rollCustomDice;
+
+$("chatInput").addEventListener("keydown",event=>{
+ if(event.key==="Enter"&&!event.isComposing){
+  event.preventDefault();
+  sendChat();
+ }
+});
+$("diceInput").addEventListener("keydown",event=>{
+ if(event.key==="Enter"&&!event.isComposing){
+  event.preventDefault();
+  rollCustomDice();
+ }
+});
 
 async function changeRoomSystem(){
  if(!activeRoom)return;
@@ -1146,6 +1348,17 @@ async function closeRoom(){
    await deleteDoc(player.ref);
   }
 
+  try{
+   const messagesSnap=await getDocs(
+    collection(db,"rooms",code,"messages")
+   );
+   for(const message of messagesSnap.docs){
+    await deleteDoc(message.ref);
+   }
+  }catch(messageError){
+   console.error("チャット削除エラー：",messageError);
+  }
+
   await deleteDoc(doc(db,"rooms",code));
 
   leaveRoomLocal();
@@ -1177,9 +1390,12 @@ window.leaveRoom=leaveRoom;
 function leaveRoomLocal(){
  if(roomUnsubscribe)roomUnsubscribe();
  if(playersUnsubscribe)playersUnsubscribe();
+ if(messagesUnsubscribe)messagesUnsubscribe();
 
  roomUnsubscribe=null;
  playersUnsubscribe=null;
+ messagesUnsubscribe=null;
+ myCharacterName="";
  activeRoom=null;
  isGM=false;
 
