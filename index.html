@@ -49,6 +49,19 @@ label{font-size:13px;color:#d9b56d}
 .player-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
 .player-stat{background:#192537;padding:9px 5px;border-radius:7px;text-align:center;font-size:13px}
 .player-extra{margin-top:12px;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.vitals{display:grid;gap:10px;margin:12px 0}
+.vital{background:#192537;border:1px solid #394b65;border-radius:10px;padding:10px 12px}
+.vital-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-weight:bold}
+.vital-head span:last-child{color:#d9b56d}
+.vital-bar{height:12px;background:#0d1623;border:1px solid #394b65;border-radius:999px;overflow:hidden;margin:8px 0}
+.vital-fill{height:100%;border-radius:999px;transition:width .25s ease}
+.vital-fill.hp{background:#c49b56}
+.vital-fill.san{background:#7aa2c9}
+.vital-fill.low{background:#d66a6a}
+.vital-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:stretch}
+.vital-controls button{margin:0;padding:9px 13px}
+.vital-controls input{width:84px;margin:0;padding:9px;text-align:center}
+.message.status{background:#16263d;border-color:#52647d;text-align:center}
 .timeline{height:340px;overflow-y:auto;background:#0d1623;border:1px solid #394b65;border-radius:12px;padding:12px;margin:12px 0}
 .timeline-empty{color:#91a2bb;text-align:center;padding:24px 0}
 .message{background:#192537;border:1px solid #394b65;border-radius:12px;padding:10px 12px;margin:8px 0;overflow-wrap:anywhere}
@@ -219,6 +232,7 @@ label{font-size:13px;color:#d9b56d}
 
 <div class="detail-block">
 <h3>参加者</h3>
+<p class="sub">HPとSANは、自分の分は自分で、GMは全員分を変更できるよ。</p>
 <div id="roomPlayers"></div>
 </div>
 
@@ -294,6 +308,7 @@ import {
  deleteDoc,
  onSnapshot,
  addDoc,
+ runTransaction,
  query,
  orderBy,
  limit,
@@ -859,6 +874,8 @@ function compressImage(dataUrl){
 async function makePlayerData(c,gm){
  const s=c.stats||{};
  const image=await compressImage(c.image||"");
+ const hp=Math.max(0,Number(c.hp)||0);
+ const san=Math.max(0,Number(c.san)||0);
 
  return {
   uid:uid,
@@ -870,9 +887,11 @@ async function makePlayerData(c,gm){
   characterJob:String(c.job||""),
   characterSystem:String(c.system||""),
 
-  characterHp:Number(c.hp)||0,
+  characterHp:hp,
+  characterHpMax:hp,
   characterMp:Number(c.mp)||0,
-  characterSan:Number(c.san)||0,
+  characterSan:san,
+  characterSanMax:san,
 
   statStr:Number(s.str)||0,
   statAgi:Number(s.agi)||0,
@@ -1009,6 +1028,141 @@ async function joinRoom(){
 }
 window.joinRoom=joinRoom;
 
+
+function vitalValues(p,field,maxField){
+ const current=Math.max(0,Number(p[field])||0);
+ const savedMax=Number(p[maxField]);
+ const max=Number.isFinite(savedMax)&&savedMax>0?savedMax:current;
+ return {current:Math.min(current,max),max:max};
+}
+
+function createVital(playerId,p,label,field,maxField,kind,canEdit,savedAmounts){
+ const values=vitalValues(p,field,maxField);
+ const wrap=document.createElement("div");
+ wrap.className="vital";
+
+ const head=document.createElement("div");
+ head.className="vital-head";
+ const name=document.createElement("span");
+ name.textContent=label;
+ const numbers=document.createElement("span");
+ numbers.textContent=values.current+" / "+values.max;
+ head.append(name,numbers);
+ wrap.appendChild(head);
+
+ const bar=document.createElement("div");
+ bar.className="vital-bar";
+ const fill=document.createElement("div");
+ const percent=values.max>0?Math.round(values.current/values.max*100):0;
+ fill.className="vital-fill "+kind+(percent<=25?" low":"");
+ fill.style.width=percent+"%";
+ bar.appendChild(fill);
+ wrap.appendChild(bar);
+
+ if(canEdit){
+  const controls=document.createElement("div");
+  controls.className="vital-controls";
+
+  const makeButton=(text,delta)=>{
+   const button=document.createElement("button");
+   button.type="button";
+   button.textContent=text;
+   button.setAttribute("aria-label",label+"を"+text);
+   button.onclick=()=>changeVital(playerId,field,maxField,label,delta,button);
+   return button;
+  };
+
+  const amount=document.createElement("input");
+  amount.type="number";
+  amount.min="1";
+  amount.inputMode="numeric";
+  amount.placeholder="数値";
+  amount.className="vital-amount";
+  amount.dataset.key=playerId+"-"+field;
+  amount.value=savedAmounts[amount.dataset.key]||"";
+  amount.setAttribute("aria-label",label+"の変更量");
+
+  const makeAmountButton=(text,sign)=>{
+   const button=document.createElement("button");
+   button.type="button";
+   button.textContent=text;
+   button.setAttribute("aria-label",label+"を入力した数だけ"+(sign<0?"減らす":"回復する"));
+   button.onclick=()=>{
+    const value=Math.floor(Math.abs(Number(amount.value)));
+    if(!value){
+     alert("変更する数値を入れてね。");
+     amount.focus();
+     return;
+    }
+    changeVital(playerId,field,maxField,label,sign*value,button);
+   };
+   return button;
+  };
+
+  controls.append(
+   makeButton("−1",-1),
+   makeButton("＋1",1),
+   amount,
+   makeAmountButton("−",-1),
+   makeAmountButton("＋",1)
+  );
+  wrap.appendChild(controls);
+ }
+
+ return wrap;
+}
+
+async function changeVital(playerId,field,maxField,label,delta,button){
+ if(!activeRoom||!uid)return;
+ if(!isGM&&playerId!==uid){
+  alert("変更できるのは、自分のキャラとGMだけだよ。");
+  return;
+ }
+ const change=Math.trunc(Number(delta));
+ if(!change)return;
+ if(button)button.disabled=true;
+
+ try{
+  const playerRef=doc(db,"rooms",activeRoom,"players",playerId);
+  const result=await runTransaction(db,async transaction=>{
+   const snap=await transaction.get(playerRef);
+   if(!snap.exists())throw new Error("参加者が見つかりません。");
+   const p=snap.data();
+   const values=vitalValues(p,field,maxField);
+   let next=Math.max(0,Math.min(values.max,values.current+change));
+   let nextMax=values.max;
+   if(values.max===0&&change>0){
+    next=change;
+    nextMax=change;
+   }
+   if(next===values.current)return null;
+   transaction.update(playerRef,{[field]:next,[maxField]:nextMax});
+   return {
+    name:String(p.characterName||p.name||"名前なし"),
+    before:values.current,
+    after:next
+   };
+  });
+
+  if(result){
+   try{
+    await addRoomMessage({
+     type:"status",
+     text:result.name+"の"+label+"が "+result.before+" → "+result.after+" になった"
+    });
+   }catch(messageError){
+    console.error("HP/SAN変更の記録エラー：",messageError);
+   }
+  }
+ }catch(e){
+  console.error(e);
+  alert(label+"を変更できませんでした："+e.message);
+ }finally{
+  if(button)button.disabled=false;
+ }
+}
+window.changeVital=changeVital;
+
 function enterRoom(code,gm){
  activeRoom=code;
  isGM=gm;
@@ -1062,6 +1216,10 @@ function enterRoom(code,gm){
  playersUnsubscribe=onSnapshot(
   collection(db,"rooms",code,"players"),
   snap=>{
+   const savedAmounts={};
+   document.querySelectorAll(".vital-amount").forEach(input=>{
+    if(input.value)savedAmounts[input.dataset.key]=input.value;
+   });
    $("roomPlayers").innerHTML="";
 
    if(snap.empty){
@@ -1113,13 +1271,20 @@ function enterRoom(code,gm){
     header.append(img,info);
     div.appendChild(header);
 
+    const vitals=document.createElement("div");
+    vitals.className="vitals";
+    const canEdit=isGM||player.id===uid;
+    vitals.append(
+     createVital(player.id,p,"HP","characterHp","characterHpMax","hp",canEdit,savedAmounts),
+     createVital(player.id,p,"SAN","characterSan","characterSanMax","san",canEdit,savedAmounts)
+    );
+    div.appendChild(vitals);
+
     const stats=document.createElement("div");
     stats.className="player-stats";
 
     const statList=[
-     ["HP",p.characterHp],
      ["MP",p.characterMp],
-     ["SAN",p.characterSan],
      ["STR",p.statStr],
      ["DEX",p.statAgi],
      ["INT",p.statInt],
@@ -1206,7 +1371,7 @@ function renderTimeline(messages){
 
  messages.forEach(data=>{
   const item=document.createElement("div");
-  item.className="message"+(data.uid===uid?" mine":"")+(data.type==="dice"?" dice":"");
+  item.className="message"+(data.uid===uid?" mine":"")+(data.type==="dice"?" dice":"")+(data.type==="status"?" status":"");
 
   const head=document.createElement("div");
   head.className="message-head";
