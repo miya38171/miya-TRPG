@@ -389,6 +389,30 @@ function getCharacters(){
  }
 }
 
+/* SAN初期値（クトゥルフ6版式：POW×5）
+   現行の能力値はダイス結果を5倍して保存しているため、
+   保存値menそのものがPOW×5にあたる。
+   旧キャラは能力値が生の値（POW=2など）で保存されているので、
+   全能力値が21以下なら旧形式とみなして5倍する。 */
+function initialSan(stats){
+ const values=Object.values(stats||{}).map(v=>Number(v)||0);
+ const pow=Number((stats||{}).men)||0;
+ if(!pow)return 0;
+ const legacy=values.length>0&&Math.max(...values)<=21;
+ const san=legacy?pow*5:pow;
+ return Math.max(0,Math.min(99,Math.round(san)));
+}
+
+/* 保存済みSANが1以下でPOWから計算した初期値の方が大きい場合は、
+   初期値が正しく入らなかった旧データとして初期値に補正する。
+   意図的に下げたSAN（2以上）はそのまま尊重する。 */
+function correctedSan(character){
+ const saved=Number(character&&character.san);
+ const expected=initialSan(character&&character.stats);
+ if((!Number.isFinite(saved)||saved<=1)&&expected>1)return expected;
+ return Math.max(0,Number.isFinite(saved)?saved:0);
+}
+
 function resetDice(){
  remainingRolls=3;
  $("rollCount").textContent="残り振り直し：3回";
@@ -429,7 +453,7 @@ function rollStats(){
  );
 
  $("mp").value=Math.floor(Number($("men").value)/5);
- $("san").value=Number($("men").value);
+ $("san").value=initialSan({men:Number($("men").value),edu:Number($("edu").value)});
 
  remainingRolls--;
  $("rollCount").textContent="残り振り直し："+remainingRolls+"回";
@@ -511,7 +535,7 @@ function saveCharacter(){
    stats:Object.fromEntries(
     statIds.map(id=>[id,Number($(id).value)||0])
    ),
-   san:$("san").value,
+   san:correctedSan({san:$("san").value,stats:Object.fromEntries(statIds.map(id=>[id,Number($(id).value)||0]))}),
    equipment:$("equipment").value,
    inventory:$("inventory").value,
    skills:$("skills").value,
@@ -671,7 +695,7 @@ function openDetail(index){
  <div class="stats">
  <div class="stat">HP：${escapeHTML(c.hp??10)}</div>
  <div class="stat">MP：${escapeHTML(c.mp??10)}</div>
- <div class="stat">SAN：${escapeHTML(c.san??50)}</div>
+ <div class="stat">SAN：${escapeHTML(correctedSan(c))}</div>
  <div class="stat">筋力：${escapeHTML(s.str??50)}</div>
  <div class="stat">敏捷：${escapeHTML(s.agi??50)}</div>
  <div class="stat">知力：${escapeHTML(s.int??50)}</div>
@@ -725,7 +749,7 @@ function editCharacter(){
   $(id).value=s[id]??50;
  });
 
- $("san").value=c.san??50;
+ $("san").value=correctedSan(c);
  $("idea").value=Number(s.int??50);
  $("luck").value=Number(s.men??50);
  $("knowledge").value=Number(s.edu??50);
@@ -875,7 +899,7 @@ async function makePlayerData(c,gm){
  const s=c.stats||{};
  const image=await compressImage(c.image||"");
  const hp=Math.max(0,Number(c.hp)||0);
- const san=Math.max(0,Number(c.san)||0);
+ const san=correctedSan(c);
 
  return {
   uid:uid,
@@ -1033,6 +1057,17 @@ function vitalValues(p,field,maxField){
  const current=Math.max(0,Number(p[field])||0);
  const savedMax=Number(p[maxField]);
  const max=Number.isFinite(savedMax)&&savedMax>0?savedMax:current;
+ if(field==="characterSan"&&max<=1){
+  const expected=initialSan({
+   str:p.statStr,agi:p.statAgi,int:p.statInt,vit:p.statVit,
+   men:p.statMen,app:p.statApp,siz:p.statSiz,edu:p.statEdu
+  });
+  if(expected>1){
+   /* 上限1は初期値の入れ忘れとみなしてPOW×5に補正する。
+      現在値が0なら、減ったSANを勝手に回復させないよう0のまま。 */
+   return {current:current>0?expected:0,max:expected};
+  }
+ }
  return {current:Math.min(current,max),max:max};
 }
 
