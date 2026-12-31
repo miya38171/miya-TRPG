@@ -3,11 +3,12 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>MIYA TRPG</title>
 
 <style>
-*{box-sizing:border-box}
+*{box-sizing:border-box;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+html,body{touch-action:manipulation;-webkit-text-size-adjust:100%}
 body{margin:0;padding:18px;background:#101827;color:#edf2fa;font-family:system-ui,sans-serif;touch-action:manipulation}
 header{text-align:center;padding:28px 0}
 h1{color:#d9b56d;letter-spacing:5px}
@@ -1603,6 +1604,26 @@ function leaveRoomLocal(){
  $("createRoomButton").disabled=false;
 }
 
+</script>
+<script>
+// Prevent iOS Safari double-tap zoom on rapid taps (HP/SAN +/- 連打) without
+// slowing down the taps themselves: a rapid second tap is cancelled to stop
+// the zoom, and for buttons the click is fired manually so HP/SAN still
+// counts every tap. Pinch zoom is not blocked here.
+document.addEventListener('dblclick',function(e){e.preventDefault();},{passive:false});
+(function(){
+  var lastTouchEnd=0;
+  document.addEventListener('touchend',function(e){
+    var now=Date.now();
+    var t=e.target;
+    var btn=t&&t.closest&&t.closest('button');
+    if(now-lastTouchEnd<=350){
+      e.preventDefault();
+      if(btn&&!btn.disabled){btn.click();}
+    }
+    lastTouchEnd=now;
+  },{passive:false});
+})();
 </script>
 </body>
 </html>
